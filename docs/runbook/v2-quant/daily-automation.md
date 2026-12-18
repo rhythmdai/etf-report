@@ -65,10 +65,27 @@ batchfiles/daily_report.bat
 
 触发 workflow_dispatch 只需 `actions: write`。用 **Fine-grained PAT**（`github_pat_` 开头），只授权 etf-report 单仓 + Actions 读写，**不要用经典 `ghp_` token**（`repo` 全量读写会暴露仓库 secret）。
 
+**有效期**：Fine-grained PAT 过期时间最长 **1 年**。生成页把 Expiration 设成超过 1 年，点 Generate 会**静默无反应**（前端不报错），改回 1 年以内即可。
+
+### 换 PAT 流程（到期 / 被吊销时）
+
+> 触发信号：收到 GitHub 邮件提示 fine-grained token 即将过期 / 已过期；或 SCF 测试返回 401 / 403。
+
+1. **重建 PAT**：GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token
+   - Token name：`etf-report-scf-trigger`
+   - Expiration：**≤ 1 年**（超过会静默失效，见上）
+   - Resource owner：`JulenSanchez`
+   - Repository access：Only select repositories → 只勾 `etf-report`
+   - Permissions → Repository permissions → Actions → **Read and write**
+   - 生成后立即复制（`github_pat_...`，只显示一次）
+2. **更新 SCF 环境变量**：腾讯云控制台（console.cloud.tencent.com/scf/list）→ `trigger-signal-push` → 函数配置 → 环境变量 → 替换 `ETF_REPORT_GITHUB_PAT` 的值
+3. **验证**：SCF 控制台点「测试」→ **204** = 成功；**401 / 403** = 无效（检查 token 是否复制完整、Actions 权限是否为 Read and write）
+
 ### 排障
 
 | 症状 | 处理 |
 |---|---|
+| 收到 GitHub 邮件提示 PAT 即将过期 / 已过期 | 走「换 PAT 流程」重建并更新，测试 204 验证 |
 | SCF 测试非 204 | 查函数环境变量 PAT 是否设置 / 是否已被吊销 |
 | 返回 204 但手机没推送 | 去 GitHub Actions 查 signal_push run 是否启动、是否报错 |
 | 推送晚到（>14:50） | 查 run 日志是否出现 `--full`（说明缓存被手动清了，正常不会） |

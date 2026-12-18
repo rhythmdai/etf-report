@@ -374,7 +374,7 @@ def _fetch_sina_batch(codes: list) -> dict:
                 "close": float(fields[3]),
                 "high": float(fields[4]),
                 "low": float(fields[5]),
-                "volume": int(round(float(fields[8]) / 100.0)),
+                "volume": int(round(float(fields[8]) / 100)),  # Sina 成交量单位 股 → 手，与 kline 路径一致
                 "amount": float(fields[9]),
             }
         except (ValueError, IndexError):
@@ -398,6 +398,9 @@ def update_single(etf: dict, full: bool = False, end_date: str = None,
 
     if full:
         df_daily = fetch_etf_kline(code, market, "daily", end_date=end_date)
+        if df_daily.empty:
+            # API failure (e.g. rate-limit 501) — never clobber existing CSV with empty data
+            raise RuntimeError(f"full fetch returned no rows for {code}")
         save_csv(df_daily, daily_path)
         df_weekly = rebuild_weekly_from_daily(df_daily)
         save_csv(df_weekly, weekly_path)
@@ -409,6 +412,8 @@ def update_single(etf: dict, full: bool = False, end_date: str = None,
     if last_daily is None:
         # First time (no CSV)
         df_daily = fetch_etf_kline(code, market, "daily", end_date=end_date)
+        if df_daily.empty:
+            raise RuntimeError(f"init fetch returned no rows for {code}")
         save_csv(df_daily, daily_path)
         df_weekly = rebuild_weekly_from_daily(df_daily)
         save_csv(df_weekly, weekly_path)

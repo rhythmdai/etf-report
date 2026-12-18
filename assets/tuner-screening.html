@@ -1,0 +1,39 @@
+<!-- ========== 筛选流页（REQ-404） ========== -->
+<div class="scrn-controls">
+  <button id="scrn-run" class="btn-run" data-action="screeningRun">执行筛选</button>
+  <label class="scrn-force" title="忽略成交额缓存，重新抓取全部 ETF"><input type="checkbox" id="scrn-force"> 强制刷新</label>
+  <div class="scrn-progress-wrap">
+    <div class="scrn-progress"><div id="scrn-progress-fill"></div></div>
+    <span id="scrn-progress-text" class="status"></span>
+  </div>
+</div>
+
+<div class="scrn-modes">
+  <button data-action="scrnMode" data-mode="screening" class="active">筛选结果</button>
+  <button data-action="scrnMode" data-mode="health">健康度</button>
+</div>
+
+<div id="scrn-view-screening">
+  <div id="scrn-summary" class="scrn-summary"></div>
+
+  <div class="scrn-tabs">
+    <button data-action="scrnSheet" data-sheet="1_full_universe" class="active">1-全市场</button>
+    <button data-action="scrnSheet" data-sheet="2_base_filter">2-基础过滤</button>
+    <button data-action="scrnSheet" data-sheet="3_group_rank">3-粗组排名</button>
+    <button data-action="scrnSheet" data-sheet="4_holdings_pk">4-成分股PK</button>
+    <button data-action="scrnSheet" data-sheet="5_diff">5-差异对照</button>
+    <input type="text" id="scrn-filter" placeholder="搜索 code / name" class="scrn-filter">
+    <span id="scrn-count" class="scrn-count"></span>
+  </div>
+
+  <div id="scrn-sheet-info" class="scrn-sheet-info"></div>
+
+  <div id="scrn-table-wrap" class="scrn-table-wrap hide-scrollbar">
+    <div id="scrn-empty" class="placeholder-msg">尚未运行筛选。点「执行筛选」开始。</div>
+    <table id="scrn-table" style="display:none;"></table>
+  </div>
+</div>
+
+<div id="scrn-view-health" style="display:none;">
+  <div id="scrn-health-panel" class="scrn-health"></div>
+</div>

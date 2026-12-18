@@ -1790,6 +1790,65 @@ function resampleWeekly(dates, values) {
  return { dates: outDates, values: outValues };
 }
 
+var HEAT_BAND_NAMES = ['仓位集中度', '超额区间', '牛熊状态'];
+var ACTIVE_HEAT_BAND = '牛熊状态'; // '' = 无（都不显示）
+
+function applyHeatBand(active) {
+ ACTIVE_HEAT_BAND = active || '';
+ if (navChart) {
+  var s = {};
+  HEAT_BAND_NAMES.forEach(function(n) { s[n] = (n === ACTIVE_HEAT_BAND); });
+  navChart.setOption({ legend: { selected: s } });
+ }
+}
+
+function initHeatBandSelect() {
+ var sel = document.getElementById('nav-heatband-select');
+ if (!sel) return;
+ sel.value = ACTIVE_HEAT_BAND;
+ sel.addEventListener('change', function() { applyHeatBand(sel.value); });
+}
+
+var LEGEND_SELECTED = {};
+
+function renderNavLegendItems(series) {
+ var box = document.getElementById('nav-legend-items');
+ if (!box) return;
+ var linear = series.filter(function(s) {
+  return s.name && !s.name.startsWith('_') && HEAT_BAND_NAMES.indexOf(s.name) === -1;
+ });
+ box.innerHTML = '';
+ linear.forEach(function(s) {
+  if (LEGEND_SELECTED[s.name] === undefined) LEGEND_SELECTED[s.name] = true;
+  var item = document.createElement('span');
+  item.className = 'nav-legend-item' + (LEGEND_SELECTED[s.name] ? '' : ' off');
+  item.dataset.name = s.name;
+  var dot = document.createElement('span');
+  dot.className = 'dot';
+  var color = (s.lineStyle && s.lineStyle.color) || s.color || '#9ca3af';
+  dot.style.background = color;
+  item.appendChild(dot);
+  var txt = document.createElement('span');
+  txt.textContent = s.name;
+  item.appendChild(txt);
+  item.addEventListener('click', function() { toggleSeries(s.name); });
+  box.appendChild(item);
+ });
+}
+
+function toggleSeries(name) {
+ LEGEND_SELECTED[name] = !LEGEND_SELECTED[name];
+ if (navChart) {
+  var s = {};
+  s[name] = LEGEND_SELECTED[name];
+  navChart.setOption({ legend: { selected: s } });
+ }
+ var items = document.querySelectorAll('#nav-legend-items .nav-legend-item');
+ for (var i = 0; i < items.length; i++) {
+  if (items[i].dataset.name === name) items[i].classList.toggle('off', !LEGEND_SELECTED[name]);
+ }
+}
+
 function renderNavChart(data) {
  if (!navChart) navChart = echarts.init($id('nav-chart'));
 
@@ -2011,12 +2070,62 @@ function renderNavChart(data) {
    f7AreaData.push(fdD.f7_std[fdIdx]);
   }
   series.push({
-   name: '💜 F7驱动', type: 'line', data: f7AreaData,
+   name: 'F7驱动', type: 'line', data: f7AreaData,
    yAxisIndex: 1, step: 'end', showSymbol: false,
    lineStyle: { color: 'rgba(168,85,247,0.45)', width: 1 },
    areaStyle: { color: 'rgba(168,85,247,0.15)' },
    z: 0,
   });
+ }
+
+ // ── 牛熊状态 背景色带 + 沪深300 MA 线 (REQ-403) ──
+ if (REGIME_SERIES && REGIME_SERIES.dates && REGIME_SERIES.dates.length > 1) {
+  var rsDates = REGIME_SERIES.dates;
+  var rsAbove = REGIME_SERIES.above || [];
+  var rsDist = REGIME_SERIES.distance || [];
+  var rsBoundary = REGIME_SERIES.boundary_pct || [];
+  // 对齐到 NAV 图 dates（forward-fill 到最近已完成的 regime 值）
+  var alignedAbove = [], alignedDist = [], alignedBoundary = [];
+  var rsIdx = 0;
+  for (var di = 0; di < dates.length; di++) {
+   while (rsIdx + 1 < rsDates.length && rsDates[rsIdx + 1] <= dates[di]) rsIdx++;
+   alignedAbove.push(rsAbove[rsIdx]);
+   alignedDist.push(rsDist[rsIdx]);
+   alignedBoundary.push(rsBoundary[rsIdx]);
+  }
+  var regimeSignals = [];
+  for (var si = 0; si < dates.length; si++) {
+   if (alignedAbove[si] != null) regimeSignals.push({ date: dates[si], above: alignedAbove[si] });
+  }
+  if (regimeSignals.length > 1) {
+   series.unshift(buildHeatBand(regimeSignals, dates, {
+    name: '牛熊状态',
+    color: TC.accentLight,
+    z: -1,
+    levels: [
+     { max: 0, color: 'rgba(239,68,68,0.06)' },   // above=false 熊市
+     { max: 1, color: 'rgba(34,197,94,0.06)' },   // above=true 牛市
+    ],
+    getValue: function(sig) { return sig.above ? 1 : 0; },
+   }));
+  }
+  // HS300 的 MA（分界线）线 —— 用后端 boundary_pct 反推，覆盖全程、与黄线同纵轴（累计收益%）
+  var maLine = null;
+  if (alignedBoundary.length === dates.length && alignedBoundary[0] != null && alignedDist[0] != null && alignedBoundary[0] !== 0) {
+   var maScale = 100 / (alignedBoundary[0] * (1 + alignedDist[0] / 100));
+   maLine = new Array(dates.length);
+   for (var di = 0; di < dates.length; di++) {
+    maLine[di] = (alignedBoundary[di] != null) ? alignedBoundary[di] * maScale : NaN;
+   }
+  }
+  if (maLine) {
+   series.push({
+    name: '沪深300 MA', type: 'line', data: maLine,
+    showSymbol: false,
+    lineStyle: { color: 'rgba(148,163,184,0.7)', width: 1.2, type: 'dashed' },
+    z: 1,
+   });
+  }
  }
 
  navChart.setOption({
@@ -2038,14 +2147,21 @@ function renderNavChart(data) {
       '<span style="font-size:10px;color:#9ca3af">日涨跌 </span>' +
       '<span style="font-size:10px;font-weight:600;color:' + (chg >= 0 ? TC.negative : TC.positive) + '">' + (chg >= 0 ? '+' : '') + chg.toFixed(2) + '%</span></div>';
     }
+    if (alignedDist && alignedDist[idx] != null) {
+     var d = alignedDist[idx];
+     html += '<div style="display:flex;justify-content:space-between;gap:18px;font-size:10px;line-height:1.6">' +
+      '<span style="color:#9ca3af">距分界线</span>' +
+      '<span style="color:#cbd5e1;font-weight:600">' + (d >= 0 ? '+' : '') + d.toFixed(2) + '%</span></div>';
+    }
     return html;
    },
   },
-  legend:{data:series.filter(s=>!s.name.startsWith('_')).map(s=>s.name), textStyle:{color:'#9ca3af', fontSize:11}, top:0, selected:{'仓位集中度':false, '超额区间':false, '💜 F7驱动':true}},
+  legend:{show:false, selected:(function(){ var s = {}; HEAT_BAND_NAMES.forEach(function(n){ s[n] = (n === ACTIVE_HEAT_BAND); }); return s; })()},
   grid:{left:50, right:20, top:30, bottom:30},
   xAxis:{type:'category', data:dates, boundaryGap:false, axisLabel:{fontSize:10, color:TC.textMuted}, axisLine:{lineStyle:{color:TC.border}}},
   yAxis:[
    {type:'value', scale:true, axisLabel:{fontSize:10, color:TC.textMuted, formatter:'{value}%'}, splitLine:{lineStyle:{color:'rgba(255,255,255,0.06)'}}},
+   {type:'value', scale:true, show:false},
    {type:'value', scale:true, show:false},
   ],
   axisPointer: { link: [{xAxisIndex:'all'}] },
@@ -2055,24 +2171,10 @@ function renderNavChart(data) {
 
  // Single owner for markLine — set after full redraw
  updateNavMarkLine();
+ renderNavLegendItems(series);
  if (ddChart) echarts.connect(klineReplayChart ? [navChart, ddChart, klineReplayChart] : [navChart, ddChart]);
 
- // ── Heat band mutual exclusion via legend ──
- navChart.off('legendselectchanged');
- navChart.on('legendselectchanged', function(params) {
-  var heatNames = ['仓位集中度', '超额区间'];
-  var changed = params.name;
-  if (heatNames.indexOf(changed) === -1) return; // not a heat band
-  var isSelected = params.selected[changed];
-  if (isSelected) {
-   // User turned ON one heat band → turn OFF the other
-   var other = (changed === '仓位集中度') ? '超额区间' : '仓位集中度';
-   if (params.selected[other]) {
-    navChart.setOption({ legend: { selected: (function() { var s = {}; s[other] = false; return s; })() } });
-   }
-  }
-  // If user turned OFF the last visible heat band → both off (00), allowed
- });
+ // ── 背景色带三选一由顶部下拉框控制（见 initHeatBandSelect），不再走 legend 点击切换 ──
 
  // Click on NAV chart → switch snapshot (does NOT trigger kline-replay redraw)
  navChart.getZr().off('click');
@@ -3200,6 +3302,93 @@ async function waitForReady() {
  if (overlay) overlay.style.display = 'none';
 }
 
+/* ====== 牛熊 regime 序列 (REQ-403) ====== */
+var REGIME_SERIES = null; // 历史 regime + 距离序列（/api/regime_series），用于 NAV 图色带 + 副曲线
+var REGIME_BROADCAST = null; // 今日牛熊播报单点（/api/regime_broadcast），用于底部播报条（四大宽基 ETF）
+
+async function loadRegimeSeries() {
+ try {
+  var p = getParams();
+  var resp = await fetch('/api/regime_series?ma_trend_period=' + p.ma_trend_period);
+  if (!resp.ok) return;
+  var data = await resp.json();
+  if (data && data.ok) {
+   REGIME_SERIES = data;
+   // 已渲染过 NAV 图 → 用缓存回测数据重绘，让色带/曲线即时反映
+   if (lastBacktestData && navChart) renderNavChart(lastBacktestData);
+  }
+ } catch(e) {
+  console.warn('regime_series load failed:', e);
+ }
+}
+
+async function loadRegimeBroadcast() {
+ try {
+  var p = getParams();
+  var q = 'ma_trend_period=' + p.ma_trend_period + '&ma_bull_pos=' + p.ma_bull_pos + '&ma_bear_pos=' + p.ma_bear_pos;
+  var resp = await fetch('/api/regime_broadcast?' + q);
+  if (!resp.ok) return;
+  var data = await resp.json();
+  if (data && data.ok) {
+   REGIME_BROADCAST = data;
+   renderMarketBroadcast();
+  }
+ } catch(e) {
+  console.warn('regime_broadcast load failed:', e);
+ }
+}
+
+function renderMarketBroadcast() {
+ // 把四大宽基 ETF 写入底部 debug market-strip，替换硬编码假数据（真正的播报内容）
+ var strip = document.getElementById('debug-market-strip');
+ if (!strip || !REGIME_BROADCAST) return;
+ var indices = REGIME_BROADCAST.indices || [];
+ var mod = document.createElement('div');
+ mod.className = 'debug-market-module';
+ mod.dataset.debugUi = 'true';
+ var lbl = document.createElement('span');
+ lbl.className = 'debug-market-module-label';
+ lbl.dataset.debugUi = 'true';
+ lbl.textContent = '宽基指数';
+ mod.appendChild(lbl);
+ indices.forEach(function(it) {
+  var item = document.createElement('div');
+  item.className = 'debug-market-item';
+  item.dataset.debugUi = 'true';
+  var sym = document.createElement('span');
+  sym.className = 'debug-market-symbol';
+  sym.dataset.debugUi = 'true';
+  sym.textContent = it.name || it.code;
+  var val = document.createElement('span');
+  val.className = 'debug-market-value';
+  val.dataset.debugUi = 'true';
+  val.textContent = (it.value != null ? it.value : '-');
+  var up = (it.change_pct != null && it.change_pct >= 0);
+  var chg = document.createElement('span');
+  chg.className = 'debug-market-change ' + (up ? 'is-up' : 'is-down');
+  chg.dataset.debugUi = 'true';
+  chg.textContent = (it.change_pct != null ? (up ? '+' : '') + it.change_pct.toFixed(2) + '%' : '-');
+  item.appendChild(sym);
+  item.appendChild(val);
+  item.appendChild(chg);
+  mod.appendChild(item);
+ });
+ strip.innerHTML = '';
+ strip.appendChild(mod);
+}
+
+function initRegimeBroadcastLink() {
+ // 参数联动：MA 周期 / 上下仓位滑块变化（松开后）刷新播报分界线与距离
+ ['ma_trend_period', 'ma_bull_pos', 'ma_bear_pos'].forEach(function(id) {
+  var el = document.getElementById(id);
+  if (!el) return;
+  el.addEventListener('change', function() {
+   if (window._rbTimer) clearTimeout(window._rbTimer);
+   window._rbTimer = setTimeout(function() { loadRegimeSeries(); loadRegimeBroadcast(); }, 400);
+  });
+ });
+}
+
 function initSliderSteppers() {
  document.querySelectorAll('.slider-group input[type=range]').forEach(function(input) {
   if (input.closest('.slider-row')) return; // already wrapped
@@ -3283,6 +3472,10 @@ window.addEventListener('load', async function() {
   var defaultPreset = PRESETS['gam-0'] ? 'gam-0' : Object.keys(PRESETS)[0];
   if (defaultPreset) applyPreset(defaultPreset);
  }
+ initRegimeBroadcastLink();
+ loadRegimeSeries();
+ loadRegimeBroadcast();
+ initHeatBandSelect();
 });
 window.addEventListener('resize', () => {
  navChart && navChart.resize();
@@ -4876,6 +5069,10 @@ document.addEventListener('click', function(e) {
       case 'setPeriodSpan': setPeriodSpan(parseInt(el.dataset.val)); break;
       case 'nudgeDate': nudgeDate(el.dataset.which, parseInt(el.dataset.days)); break;
       case 'switchRightView': switchRightView(el.dataset.view); break;
+      case 'switchPage': switchPage(el.dataset.page); break;
+      case 'screeningRun': screeningRun(); break;
+      case 'scrnMode': switchScrnMode(el.dataset.mode); break;
+      case 'scrnSheet': scrnSheet(el.dataset.sheet); break;
       case 'switchKlineFreq': switchKlineFreq(el.dataset.freq); break;
       case 'switchKlineView': switchKlineView(el.dataset.view); break;
       case 'toggleSnapRaw': toggleSnapRaw(); break;
@@ -4929,5 +5126,396 @@ refreshData = async function() {
   dmInited = false;
   setTimeout(function() { initDataMgmt(); }, 500); // small delay for cache to update
  }
+ // regime 播报（色带/距离 + 顶部播报行）随刷新数据更新
+ setTimeout(function() { loadRegimeSeries(); loadRegimeBroadcast(); }, 500);
  return result;
 };
+
+/* ====== REQ-404: 筛选流页（底部双页面切换 + 只读表格） ====== */
+var SCRN_RESULT = null;
+var SCRN_CUR_SHEET = '1_full_universe';
+var SCRN_DUP_COLORS = ['#FFB3BA','#FFDFBA','#FFFFBA','#BAFFC9','#BAE1FF','#E8BAFF','#FFB3E0','#B3FFE0',
+                       '#FFD700','#FF8C69','#87CEEB','#98FB98','#DDA0DD','#F0E68C','#87CEFA','#FFA07A'];
+var SCRN_SHEET_META = {
+ '1_full_universe': { cols: [{k:'code',h:'代码'},{k:'name',h:'名称'},{k:'type',h:'类型'},{k:'amount_yi',h:'成交额(亿)'}] },
+ '2_base_filter': { cols: [{k:'code',h:'代码'},{k:'name',h:'名称'},{k:'type',h:'类型'},{k:'amount_yi',h:'成交额(亿)'},
+                           {k:'history_days',h:'历史天数'},{k:'filter_reason',h:'排除原因'},{k:'broad_excluded',h:'宽基排除'}] },
+ '3_group_rank': { cols: [{k:'code',h:'代码'},{k:'name',h:'名称'},{k:'type',h:'类型'},{k:'amount_yi',h:'成交额(亿)'},
+                          {k:'history_days',h:'历史天数'},{k:'aum_yi',h:'规模(亿)'},{k:'log_score',h:'加权得分'},{k:'cg',h:'粗组'},{k:'top1',h:'Top1'}] },
+ '4_holdings_pk': { cols: [{k:'code',h:'代码'},{k:'name',h:'名称'},{k:'cg',h:'粗组'},{k:'amount_yi',h:'成交额(亿)'},
+                           {k:'history_days',h:'历史天数'},{k:'mcap_yi',h:'规模(亿)'},{k:'log_score',h:'得分'},{k:'rank',h:'排名'},{k:'eliminated',h:'排除'}] },
+ '5_diff': { cols: [{k:'code',h:'代码'},{k:'name',h:'名称'},{k:'amount_yi',h:'成交额(亿)'},{k:'history_days',h:'数据量(d)'},
+                    {k:'mcap_yi',h:'规模(亿)'},{k:'overlap',h:'重叠度'},{k:'score',h:'评分'},{k:'cg',h:'粗组'},{k:'status',h:'状态'},{k:'recommend',h:'评级'}] }
+};
+
+var SCRN_SHEET_INFO = {
+ '1_full_universe': {
+  desc: '全市场 ETF 候选全集：fund_name_em 抓取全部 159xxx / 5xxxxx 代码段，排除混合型/股票型开放式基金；按 MA20 平均成交额降序。本页无任何过滤，是最原始的全集。'
+ },
+ '2_base_filter': {
+  desc: '基础过滤三道门槛：成交额 < 3000 万、历史交易日 < 80 天、固收/货币/债券型。红色 = 被过滤（见「排除原因」列）；灰色 = 宽基指数/风格/美国宽基（缺 alpha 特征，整体剔除）。'
+ },
+ '3_group_rank': {
+  desc: '把通过过滤的 ETF 按名称规则归类到粗组（人工智能 / HK-医药 / 商品-豆粕…），组内按加权得分排序：0.35×log10(成交额亿) + 0.50×log10(历史天数) + 0.15×log10(规模亿)。★ = 组内第 1 名，进入第 4 页成分股 PK。'
+ },
+ '4_holdings_pk': {
+  desc: '各组第 1 名互相 PK 十大重仓股重叠度，做两轮淘汰以降低重复暴露。灰色 = 已淘汰；蓝色 = QDII/商品豁免（无股票成分股可比）；持仓格同色 = 同一支股票在多支 ETF 里重复出现。',
+  legend: [
+   { icon: '🔻', label: '底半区淘汰', desc: '得分后 1/2 的候选里，重叠成分股 > 5 支的直接淘汰' },
+   { icon: '🎯', label: '贪心削峰', desc: '迭代移除「重复成分股最多」的 ETF，直到没有股票出现在 ≥7 支入选 ETF 里' }
+  ]
+ },
+ '5_diff': {
+  desc: '最终入选名单 vs 当前池子的差异。池内 = 不变；替换 = 同粗组内新 ETF 显著优于旧（log_score 差 > 0.12 且 MA20 成交额 ≥ 1.25×）；新增 = 纯新增；淘汰 = 池内落选、建议删除。评级 = 4 维打分（成交额/数据量/规模/重叠度）给出的替换建议，悬停可看理由。'
+ }
+};
+
+function injectPageNav() {
+ var tb = document.getElementById('debug-toolbar');
+ if (!tb || document.getElementById('tuner-page-nav')) return;
+ var nav = document.createElement('div');
+ nav.id = 'tuner-page-nav';
+ nav.innerHTML = '<button data-action="switchPage" data-page="screening">筛选</button>' +
+                 '<button data-action="switchPage" data-page="tuner" class="active">调参</button>';
+ tb.insertBefore(nav, tb.firstChild);
+}
+
+function switchPage(page) {
+ $id('page-tuner').classList.toggle('page-active', page === 'tuner');
+ $id('page-screening').classList.toggle('page-active', page === 'screening');
+ document.querySelectorAll('#tuner-page-nav button').forEach(function(b) {
+  b.classList.toggle('active', b.dataset.page === page);
+ });
+ if (page === 'tuner') {
+  setTimeout(function() { navChart && navChart.resize(); (ddChart && ddChart.resize(), distChart && distChart.resize()); }, 50);
+ } else if (page === 'screening' && !SCRN_RESULT) {
+  loadScreeningLast();
+ }
+}
+
+function scrnEsc(s) {
+ return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function scrnNum(x) { return (x == null || x === '') ? '-' : x; }
+function scrnElimIcon(v) {
+ if (!v) return '';
+ if (v.charAt(0) === '①') return '🔻' + v.substring(1);
+ if (v.charAt(0) === '②') return '🎯' + v.substring(1);
+ return v;
+}
+function scrnCodeKey(code) { return String(code).replace(/[^0-9a-zA-Z]/g, '-'); }
+function scrnColKind(k) {
+ if (k === 'name') return 'name';
+ if (k === 'code') return 'code';
+ if (['amount_yi', 'history_days', 'mcap_yi', 'aum_yi', 'log_score', 'overlap', 'score'].indexOf(k) >= 0) return 'num';
+ return 'text';
+}
+
+function scrnSetProgress(pct, text) {
+ var fill = $id('scrn-progress-fill');
+ var txt = $id('scrn-progress-text');
+ if (fill) fill.style.width = (pct || 0) + '%';
+ if (txt) txt.textContent = text || '';
+}
+
+function switchScrnMode(mode) {
+ $id('scrn-view-screening').style.display = (mode === 'screening') ? '' : 'none';
+ $id('scrn-view-health').style.display = (mode === 'health') ? '' : 'none';
+ document.querySelectorAll('.scrn-modes button').forEach(function(b) {
+  b.classList.toggle('active', b.dataset.mode === mode);
+ });
+ if (mode === 'health') loadHealth();
+}
+
+async function loadHealth() {
+ var panel = $id('scrn-health-panel');
+ if (!panel) return;
+ panel.innerHTML = '<div class="placeholder-msg">加载中...</div>';
+ try {
+  var resp = await fetch('/api/etf_health');
+  if (!resp.ok) { panel.innerHTML = '<div class="placeholder-msg">健康度数据不可用（需先跑过筛选流）</div>'; return; }
+  var data = await resp.json();
+  if (!data || !data.ok) { panel.innerHTML = '<div class="placeholder-msg">' + ((data && data.error) || '错误') + '</div>'; return; }
+  renderHealth(data);
+ } catch(e) {
+  panel.innerHTML = '<div class="placeholder-msg">请求失败: ' + e.message + '</div>';
+ }
+}
+
+function renderHealth(d) {
+ var panel = $id('scrn-health-panel');
+ if (!panel) return;
+ var buckets = ['权益', '固收', '另类'];
+ var scaleEq = d.scale['权益'], turnEq = d.turnover['权益'];
+ var html = '';
+
+ // ── KPI 总览卡 ──
+ html += '<div class="scrn-h-kpis">';
+ html += hkpi('权益 ETF', (d.by_bucket['权益'] || 0), '支');
+ html += hkpi('权益规模', scaleEq ? Math.round(scaleEq.total_yi).toLocaleString() : '-', '亿');
+ html += hkpi('权益日交易额', turnEq ? Math.round(turnEq.total_yi).toLocaleString() : '-', '亿');
+ html += hkpi('板块/主题覆盖', (d.equity_cg_count != null ? d.equity_cg_count : '—'), '个');
+ html += hkpi('平均历史天数', d.equity_avg_history_days || '-', '天');
+ html += '</div>';
+
+ // ── 权益新发数量柱状图（按年） ──
+ html += '<h4>权益 ETF 新发数量（按年）</h4>';
+ var years = Object.keys(d.new_listings_by_year || {}).sort();
+ var maxV = 1;
+ years.forEach(function(y) { var v = (d.new_listings_by_year[y] || {})['权益'] || 0; if (v > maxV) maxV = v; });
+ html += '<div class="scrn-h-bars">';
+ years.forEach(function(y) {
+  var v = (d.new_listings_by_year[y] || {})['权益'] || 0;
+  var h = v ? Math.max(Math.round(v / maxV * 100), 4) : 0;
+  html += '<div class="scrn-h-bar-col" title="' + y + ' 权益 ' + v + ' 支">' +
+   '<div class="scrn-h-bar-val">' + (v || '') + '</div>' +
+   '<div class="scrn-h-bar" style="height:' + h + 'px;"></div>' +
+   '<div class="scrn-h-bar-yr">' + y + '</div></div>';
+ });
+ html += '</div>';
+
+ // ── 板块/主题覆盖 ──
+ if (d.equity_cg_top && d.equity_cg_top.length) {
+  html += '<h4>权益板块/主题覆盖（粗组 top）</h4><div class="scrn-h-cg">';
+  d.equity_cg_top.forEach(function(p) {
+   html += '<span class="scrn-h-cg-item">' + scrnEsc(p[0]) + ' <b>' + p[1] + '</b></span>';
+  });
+  html += '</div>';
+ }
+
+ // ── 规模与流动性分布 ──
+ html += '<h4>规模与流动性分布</h4>';
+ html += '<table class="scrn-health-tbl"><tr><th>分类</th><th>数量</th><th>规模总额(亿)</th><th>规模top10</th><th>规模中位(亿)</th><th>日交易额(亿)</th><th>交易top10</th></tr>';
+ buckets.forEach(function(b) {
+  var s = d.scale[b], t = d.turnover[b];
+  html += '<tr><td>' + b + '</td>' +
+   '<td>' + (s ? s.count : (t ? t.count : '-')) + '</td>' +
+   '<td>' + (s ? Math.round(s.total_yi).toLocaleString() : '-') + '</td>' +
+   '<td>' + (s ? s.top10_pct + '%' : '-') + '</td>' +
+   '<td>' + (s ? s.median : '-') + '</td>' +
+   '<td>' + (t ? Math.round(t.total_yi).toLocaleString() : '-') + '</td>' +
+   '<td>' + (t ? t.top10_pct + '%' : '-') + '</td></tr>';
+ });
+ html += '</table>';
+
+ // ── 诊断结论 ──
+ html += healthVerdict(d);
+
+ panel.innerHTML = html;
+}
+
+function hkpi(label, value, unit) {
+ return '<div class="scrn-h-kpi"><div class="scrn-h-kpi-label">' + label + '</div>' +
+  '<div class="scrn-h-kpi-value">' + value + '<span class="scrn-h-kpi-unit">' + unit + '</span></div></div>';
+}
+
+function healthVerdict(d) {
+ var eq = d.by_bucket['权益'] || 0;
+ var top10 = d.scale['权益'] ? d.scale['权益'].top10_pct : 100;
+ var cg = d.equity_cg_count;
+ var sig = [];
+ sig.push(eq >= 1000 ? ['✅', '权益 ETF ' + eq + ' 支，市场规模充足'] : ['⚠️', '权益 ETF ' + eq + ' 支，规模偏小']);
+ sig.push(top10 < 40 ? ['✅', '规模 top10 集中度 ' + top10 + '%，流动性分散'] : (top10 < 60 ? ['⚠️', '规模 top10 集中度 ' + top10 + '%，中等集中'] : ['⚠️', '规模 top10 集中度 ' + top10 + '%，高度集中']));
+ if (cg != null) {
+  sig.push(cg >= 15 ? ['✅', '覆盖 ' + cg + ' 个板块/主题，结构丰富'] : ['⚠️', '仅覆盖 ' + cg + ' 个板块/主题，结构单一']);
+ } else {
+  sig.push(['⚠️', '板块/主题覆盖数据缺失（需先跑过筛选流，并重启 Tuner 使后端生效）']);
+ }
+ var html = '<div class="scrn-h-verdict"><div class="scrn-h-verdict-title">健康度信号</div><ul>';
+ sig.forEach(function(s) { html += '<li>' + s[0] + ' ' + s[1] + '</li>'; });
+ html += '</ul></div>';
+ return html;
+}
+
+function scrnSheet(sheetKey) {
+ SCRN_CUR_SHEET = sheetKey;
+ document.querySelectorAll('.scrn-tabs button').forEach(function(b) {
+  b.classList.toggle('active', b.dataset.sheet === sheetKey);
+ });
+ renderScrnSheetInfo();
+ renderScreeningTable();
+}
+
+function renderScrnSheetInfo() {
+ var el = $id('scrn-sheet-info');
+ if (!el) return;
+ var info = SCRN_SHEET_INFO[SCRN_CUR_SHEET];
+ if (!info) { el.style.display = 'none'; el.innerHTML = ''; return; }
+ var html = '<div class="scrn-info-desc">' + info.desc + '</div>';
+ if (info.legend) {
+  html += '<div class="scrn-legend">' + info.legend.map(function(l) {
+   return '<span class="scrn-legend-item"><span class="scrn-legend-icon">' + l.icon + '</span><b>' + l.label + '</b>：' + l.desc + '</span>';
+  }).join('') + '</div>';
+ }
+ el.innerHTML = html;
+ el.style.display = '';
+}
+
+function renderScreening(result) {
+ SCRN_RESULT = result;
+ var s = result.summary || {};
+ var m = result.meta || {};
+ var b = s.breakdown || {};
+ var html = '';
+ if (m.as_of) html += '<span class="scrn-k">as_of</span><span class="scrn-v">' + scrnEsc(m.as_of) + '</span>';
+ html += '<span class="scrn-k">缓存</span><span class="scrn-v">' + (m.cache_hit ? '命中' : '重抓') + '</span>';
+ if (m.elapsed_sec != null) html += '<span class="scrn-k">耗时</span><span class="scrn-v">' + m.elapsed_sec + 's</span>';
+ html += '<span class="scrn-k">入选</span><span class="scrn-v">' + scrnNum(s.after_dedup) + '</span>';
+ html += '<span class="scrn-k">粗组</span><span class="scrn-v">' + scrnNum(s.groups) + '</span>';
+ html += '<span class="scrn-k">新增</span><span class="scrn-v new">' + scrnNum(s.new) + '</span>';
+ html += '<span class="scrn-k">替换</span><span class="scrn-v replace">' + scrnNum(s.replaced) + '</span>';
+ html += '<span class="scrn-k">未入选</span><span class="scrn-v missing">' + scrnNum(s.missing) + '</span>';
+ html += '<span class="scrn-k">QDII</span><span class="scrn-v">' + scrnNum(b.qdii) + '</span>';
+ html += '<span class="scrn-k">HK</span><span class="scrn-v">' + scrnNum(b.hk) + '</span>';
+ html += '<span class="scrn-k">商品</span><span class="scrn-v">' + scrnNum(b.commodity) + '</span>';
+ html += '<span class="scrn-k">A股</span><span class="scrn-v">' + scrnNum(b.ashare) + '</span>';
+ $id('scrn-summary').innerHTML = html;
+ renderScreeningTable();
+}
+
+function renderScreeningTable() {
+ if (!SCRN_RESULT) return;
+ var sheet = SCRN_RESULT.sheets[SCRN_CUR_SHEET];
+ if (!sheet) return;
+ var meta = SCRN_SHEET_META[SCRN_CUR_SHEET];
+ var filter = ($id('scrn-filter').value || '').trim().toLowerCase();
+ var rows = sheet;
+ if (filter) {
+  rows = sheet.filter(function(r) {
+   return String(r.code).toLowerCase().indexOf(filter) >= 0 || String(r.name).toLowerCase().indexOf(filter) >= 0;
+  });
+ }
+ var cols = meta.cols.slice();
+ var isSheet4 = SCRN_CUR_SHEET === '4_holdings_pk';
+ if (isSheet4) {
+  for (var i = 0; i < 10; i++) cols.push({idx: i, h: '持仓' + (i + 1)});
+ }
+ var thead = '<tr>' + cols.map(function(c) { return '<th>' + c.h + '</th>'; }).join('') + '</tr>';
+ var tbody = '';
+ for (var ri = 0; ri < rows.length; ri++) {
+  var r = rows[ri];
+  var rowId = 'scrn-' + SCRN_CUR_SHEET + '-' + scrnCodeKey(r.code);
+  var trCls = '';
+  if (SCRN_CUR_SHEET === '2_base_filter') {
+   if (r.filter_reason) trCls = 'scrn-filtered';
+   else if (r.broad_excluded) trCls = 'scrn-broad';
+  } else if (SCRN_CUR_SHEET === '4_holdings_pk') {
+   if (r.eliminated) trCls = 'scrn-elim';
+   else if (r.exempt) trCls = 'scrn-exempt';
+  }
+  var tds = '';
+  for (var ci = 0; ci < cols.length; ci++) {
+   var c = cols[ci];
+   var cellId = rowId + '-' + (c.idx != null ? ('h' + c.idx) : c.k);
+   if (c.idx != null) {
+    var h = (r.holdings && r.holdings[c.idx]) || null;
+    if (h) {
+     if (h.dup != null) {
+      tds += '<td id="' + cellId + '" class="scrn-dup" style="background:' + SCRN_DUP_COLORS[h.dup % 16] + ';" title="' + scrnEsc(h.name) + '">' + scrnEsc(h.name) + '</td>';
+     } else {
+      tds += '<td id="' + cellId + '" title="' + scrnEsc(h.name) + '">' + scrnEsc(h.name) + '</td>';
+     }
+    } else {
+     tds += '<td id="' + cellId + '" class="mono-dim"></td>';
+    }
+    continue;
+   }
+   var raw = r[c.k];
+   var disp = (raw == null || raw === '') ? '' : String(raw);
+   var cellCls = '';
+   var title = '';
+   if (SCRN_CUR_SHEET === '4_holdings_pk' && c.k === 'eliminated' && raw) {
+    disp = scrnElimIcon(raw);
+   }
+   if (SCRN_CUR_SHEET === '3_group_rank' && c.k === 'top1' && raw) { disp = '★'; cellCls = 'scrn-hl'; }
+   if (SCRN_CUR_SHEET === '5_diff') {
+    if (c.k === 'status') {
+     cellCls = { '新增':'scrn-new', '替换':'scrn-replace', '池内':'scrn-pool', '淘汰':'scrn-missing' }[raw] || '';
+    } else if (c.k === 'recommend') {
+     cellCls = { '强烈推荐':'scrn-rec-strong', '推荐':'scrn-rec-yes', '中立':'scrn-rec-mid', '不推荐':'scrn-rec-no', '强烈不推荐':'scrn-rec-strongno' }[raw] || '';
+     if (r.rec_reason) title = r.rec_reason;
+    }
+   }
+   var kind = scrnColKind(c.k);
+   if (kind === 'name') { cellCls = (cellCls ? cellCls + ' ' : '') + 'scrn-name'; title = title || disp; }
+   else if (kind === 'code') { cellCls = (cellCls ? cellCls + ' ' : '') + 'scrn-code'; }
+   else if (kind === 'num') { cellCls = (cellCls ? cellCls + ' ' : '') + 'scrn-num'; }
+   tds += '<td id="' + cellId + '"' + (cellCls ? ' class="' + cellCls + '"' : '') + (title ? ' title="' + scrnEsc(title) + '"' : '') + '>' + scrnEsc(disp) + '</td>';
+  }
+  tbody += '<tr id="' + rowId + '"' + (trCls ? ' class="' + trCls + '"' : '') + '>' + tds + '</tr>';
+ }
+ var table = $id('scrn-table');
+ var empty = $id('scrn-empty');
+ if (!rows.length) {
+  table.style.display = 'none';
+  empty.style.display = 'block';
+  empty.textContent = filter ? ('无匹配结果: ' + filter) : '当前 sheet 无数据';
+  return;
+ }
+ empty.style.display = 'none';
+ table.style.display = 'table';
+ table.innerHTML = '<thead>' + thead + '</thead><tbody>' + tbody + '</tbody>';
+ var cnt = $id('scrn-count');
+ if (cnt) cnt.textContent = rows.length + ' / ' + sheet.length + ' 行' + (filter ? '（筛选）' : '');
+}
+
+async function screeningRun() {
+ var btn = $id('scrn-run');
+ btn.disabled = true;
+ scrnSetProgress(1, '启动筛选...');
+ try {
+  var resp = await fetch('/api/screening/run', {
+   method: 'POST', headers: { 'Content-Type': 'application/json' },
+   body: JSON.stringify({ force_refresh: $id('scrn-force').checked })
+  });
+  var data = await resp.json();
+  if (!data.task_id) throw new Error('no task_id in response');
+  screeningPoll(data.task_id);
+ } catch (e) {
+  btn.disabled = false;
+  scrnSetProgress(0, '启动失败: ' + e.message);
+ }
+}
+
+function screeningPoll(taskId) {
+ var btn = $id('scrn-run');
+ (function tick() {
+  fetch('/api/screening/progress/' + taskId).then(function(r) { return r.json(); }).then(function(p) {
+   if (p.status === 'running') {
+    var prog = p.progress || {};
+    scrnSetProgress(prog.pct != null ? prog.pct : p.pct, prog.message || p.message || '');
+    setTimeout(tick, 800);
+   } else if (p.status === 'done') {
+    fetch('/api/screening/result/' + taskId).then(function(r) { return r.json(); }).then(function(res) {
+     btn.disabled = false;
+     scrnSetProgress(100, '完成');
+     if (res.result) { renderScreening(res.result); switchPage('screening'); }
+    });
+   } else if (p.status === 'error') {
+    btn.disabled = false;
+    scrnSetProgress(0, '失败');
+    $id('scrn-summary').innerHTML = '<span class="scrn-v missing">' + scrnEsc(p.message || '筛选失败') + '</span>';
+   }
+  }).catch(function(e) {
+   btn.disabled = false;
+   scrnSetProgress(0, '轮询失败: ' + e.message);
+  });
+ })();
+}
+
+async function loadScreeningLast() {
+ try {
+  var resp = await fetch('/api/screening/last');
+  if (!resp.ok) return;
+  var data = await resp.json();
+  if (data.ok && data.result) renderScreening(data.result);
+ } catch (e) { /* ignore */ }
+}
+
+window.addEventListener('load', function() {
+ injectPageNav();
+ renderScrnSheetInfo();
+ var f = $id('scrn-filter');
+ if (f) f.addEventListener('input', function() { renderScreeningTable(); });
+ loadScreeningLast();
+});

@@ -11,8 +11,8 @@
 ```
 筛选                     决策                      执行                    收口
 ─────                    ────                      ────                    ────
-scan_etf_universe.py     → 审阅候选 → 确认清单     → 逐支执行(本文 SOP)     → 更新 research/pool/
-  --debug                → 大换池(5+)开REQ追踪      → 基线链验证             → 更新 research/pool/
+Tuner 筛选页             → 审阅候选 → 确认清单     → 逐支执行(本文 SOP)     → 更新 research/pool/
+  （执行筛选）            → 大换池(5+)开REQ追踪      → 基线链验证             → 更新 research/pool/
                          → 小换池直接执行           → 失败不阻塞            
 ```
 

@@ -291,8 +291,9 @@ def test_sina_batch_append_writes_csv(temp_quant_dir, monkeypatch):
     # Point DATA_DIR to temp
     monkeypatch.setattr("quant_data_fetcher.DATA_DIR", temp_quant_dir)
 
-    # Create existing CSVs with yesterday's data
-    dates = _trading_dates("2026-07-15", 5)
+    # Create existing CSVs ending at the previous trading day (2026-07-23), so the
+    # gap guard sees no hole and the happy path writes today (2026-07-24).
+    dates = _trading_dates("2026-07-17", 5)  # 07-17, 07-20, 07-21, 07-22, 07-23
     today = "2026-07-24"
     universe = [
         {"code": "ETF_A", "name": "Test A", "market": "sh"},
@@ -319,13 +320,15 @@ def test_sina_batch_append_writes_csv(temp_quant_dir, monkeypatch):
         "159915": {"open": 3.1, "price": 3.15, "high": 3.2, "low": 3.05, "volume": 500, "amount": 1575},
     }
 
-    uni_ok, uni_fail, bm_ok, bm_fail = qt._sina_batch_append(cfg, today, rt_prices)
+    uni_ok, uni_gap, uni_fail, bm_ok, bm_gap, bm_fail = qt._sina_batch_append(cfg, today, rt_prices)
 
-    # Both universe ETFs should succeed
+    # Both universe ETFs should succeed (no gap)
     assert uni_ok == 2
+    assert uni_gap == 0
     assert uni_fail == 0
     # All 4 benchmarks should succeed
     assert bm_ok == 4
+    assert bm_gap == 0
     assert bm_fail == 0
 
     # Verify CSV was updated
@@ -357,9 +360,78 @@ def test_sina_batch_append_refuses_intraday(temp_quant_dir, monkeypatch):
     ))
 
     cfg = {"universe": []}
-    uni_ok, uni_fail, bm_ok, bm_fail = qt._sina_batch_append(cfg, "2026-07-24", {})
+    uni_ok, uni_gap, uni_fail, bm_ok, bm_gap, bm_fail = qt._sina_batch_append(cfg, "2026-07-24", {})
     assert uni_ok == 0
     assert bm_ok == 0
+
+
+def test_sina_batch_append_skips_gap(temp_quant_dir, monkeypatch):
+    """Gap guard: an ETF whose CSV ends before the previous trading day is skipped
+    (counted as 'gap', not written), so the caller can backfill via Tencent instead
+    of a single Sina row that permanently hides the hole."""
+    import scripts.quant_tuner as qt
+
+    monkeypatch.setattr("scripts.quant_tuner.datetime", type(
+        "FakeDT", (), {
+            "now": classmethod(lambda cls: datetime(2026, 7, 24, 15, 30)),
+            "strptime": datetime.strptime,
+            "__new__": datetime.__new__,
+        }
+    ))
+    monkeypatch.setattr("quant_data_fetcher.DATA_DIR", temp_quant_dir)
+
+    today = "2026-07-24"
+    # CSV ends 2026-07-21 → hole at 07-22/07-23 (prev_td = 07-23)
+    dates = _trading_dates("2026-07-15", 5)  # 07-15 .. 07-21
+    universe = [{"code": "ETF_A", "name": "Test A", "market": "sh"}]
+    df = _make_daily_df(dates, close=2.0)
+    _write_csv(df, temp_quant_dir / "ETF_A_daily.csv")
+
+    cfg = {"universe": universe}
+    rt_prices = {
+        "ETF_A": {"open": 2.1, "price": 2.15, "high": 2.2, "low": 2.05, "volume": 1000, "amount": 2150},
+    }
+
+    uni_ok, uni_gap, uni_fail, bm_ok, bm_gap, bm_fail = qt._sina_batch_append(cfg, today, rt_prices)
+
+    assert uni_ok == 0
+    assert uni_gap == 1  # ETF_A skipped (gap), not written
+    assert uni_fail == 0
+    # All 4 benchmarks have no CSV → counted as gap (need full backfill, not 1-row append)
+    assert bm_ok == 0
+    assert bm_gap == 4
+    assert bm_fail == 0
+
+    # CSV must NOT have been touched — still ends at 07-21
+    df_after = pd.read_csv(temp_quant_dir / "ETF_A_daily.csv")
+    assert df_after["date"].iloc[-1] == "2026-07-21"
+
+
+def test_update_single_full_raises_on_empty_fetch(temp_quant_dir, monkeypatch):
+    """--full mode must NOT clobber an existing CSV when the API returns empty
+    (e.g. Tencent WAF rate-limit). It must raise instead of writing an empty file."""
+    import quant_data_fetcher as qdf
+
+    # Existing CSV with 5 days of data
+    dates = _trading_dates("2026-07-15", 5)
+    df = _make_daily_df(dates, close=2.0)
+    _write_csv(df, temp_quant_dir / "ETF_A_daily.csv")
+
+    monkeypatch.setattr("quant_data_fetcher.DATA_DIR", temp_quant_dir)
+    # Simulate API failure: fetch returns an empty DataFrame
+    monkeypatch.setattr(
+        qdf, "fetch_etf_kline",
+        lambda *a, **k: pd.DataFrame(columns=["date", "open", "close", "high", "low", "volume", "amount"]),
+    )
+
+    etf = {"code": "ETF_A", "name": "Test A", "market": "sh"}
+    with pytest.raises(RuntimeError):
+        qdf.update_single(etf, full=True)
+
+    # CSV must be intact (not overwritten with an empty header)
+    df_after = pd.read_csv(temp_quant_dir / "ETF_A_daily.csv")
+    assert len(df_after) == 5
+    assert df_after["date"].iloc[-1] == dates[-1]
 
 
 # ── Tests: CSV continuity after trim ─────────────────────────────────
@@ -400,8 +472,8 @@ def test_bulk_sina_batch_58_etfs(temp_quant_dir, monkeypatch):
     ))
     monkeypatch.setattr("quant_data_fetcher.DATA_DIR", temp_quant_dir)
 
-    today = datetime.now().strftime("%Y-%m-%d")
-    dates = _trading_dates("2026-07-01", 10)
+    today = "2026-07-24"
+    dates = _trading_dates("2026-07-10", 10)  # ends 2026-07-23 (prev trading day, no gap)
 
     universe = []
     for i in range(54):
@@ -422,11 +494,13 @@ def test_bulk_sina_batch_58_etfs(temp_quant_dir, monkeypatch):
     for bm in ["510050", "510300", "510500", "159915"]:
         rt_prices[bm] = {"open": 3.0, "price": 3.5, "high": 3.6, "low": 2.9, "volume": 100, "amount": 350}
 
-    uni_ok, uni_fail, bm_ok, bm_fail = qt._sina_batch_append(cfg, today, rt_prices)
+    uni_ok, uni_gap, uni_fail, bm_ok, bm_gap, bm_fail = qt._sina_batch_append(cfg, today, rt_prices)
 
     assert uni_ok == 54
+    assert uni_gap == 0
     assert uni_fail == 0
     assert bm_ok == 4
+    assert bm_gap == 0
     assert bm_fail == 0
 
     # Spot-check: all CSVs have today's date

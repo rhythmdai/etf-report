@@ -271,6 +271,16 @@
 
        <!-- 净值 + 回撤区: 左标题 + 右 freq Tab -->
        <div id="tuner-nav-section" aria-label="净值与回撤图" style="position:relative;">
+        <div id="nav-legend" style="position:absolute; top:6px; left:0; right:0; z-index:10; display:flex; justify-content:center; align-items:center; gap:8px; pointer-events:none;">
+         <select id="nav-heatband-select" title="背景色带（三选一）" style="pointer-events:auto;">
+          <option value="仓位集中度">仓位集中度</option>
+          <option value="超额区间">超额区间</option>
+          <option value="牛熊状态" selected>牛熊状态</option>
+          <option value="">无</option>
+         </select>
+         <span class="nav-legend-sep"></span>
+         <span id="nav-legend-items" style="display:flex; align-items:center; gap:12px;"></span>
+        </div>
         <div id="kline-freq-tabs" style="position:absolute; top:6px; right:8px; display:flex; gap:2px; z-index:10; background:rgba(15,20,25,0.85); border-radius:6px; padding:2px;">
          <button id="kline-freq-daily" class="kline-tab active" data-action="switchKlineFreq" data-freq="daily">日 K</button>
          <button id="kline-freq-weekly" class="kline-tab"    data-action="switchKlineFreq" data-freq="weekly">周 K</button>

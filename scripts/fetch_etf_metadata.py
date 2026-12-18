@@ -102,10 +102,11 @@ def fetch_listing_date(code: str) -> str | None:
         text = resp.text
     except Exception:
         return None
-    m = re.search(r"成立日期[：:]\s*(\d{4}-\d{2}-\d{2})", text)
+    # 兼容两种格式: <label>成立日期：<span>2012-05-04</span> 和 表格 成立日期/规模 ... 2003年10月25日
+    m = re.search(r"成立日期[^\d]{0,60}(\d{4})[年\-/](\d{1,2})[月\-/](\d{1,2})日?", text)
     if not m:
-        m = re.search(r"成\s*立\s*日[：:]\s*(\d{4}-\d{2}-\d{2})", text)
-    return m.group(1) if m else None
+        return None
+    return f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
 
 
 # ── Main ────────────────────────────────────────────────────

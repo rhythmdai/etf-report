@@ -11,15 +11,20 @@
 
 ## 执行
 
+首选在 **Tuner 的「筛选」页**运行（底部导航切到「筛选」→ 点「执行筛选」），结果以 5 个只读表格呈现在 HTML 内，无需再打开 Excel。
+
+命令行等价（生成结构化 JSON 到 `data/screening/last_result.json`）：
+
 ```bash
-python scripts/scan_etf_universe.py --debug
+python scripts/scan_etf_universe.py --json                    # 用缓存，as_of 过期自动重抓
+python scripts/scan_etf_universe.py --json --force-refresh    # 强制重抓全部成交额
 ```
 
-若用户指定方向，优先用脚本参数或筛选结果中的字段缩小候选；不要直接改 `config/quant_universe.yaml`。
+若用户指定方向，优先用筛选结果中的字段缩小候选；不要直接改 `config/quant_universe.yaml`。
 
 ## 输出
 
-- 候选表 / Excel / debug 摘要。
+- Tuner 筛选页的 5 个只读表格（全市场 / 基础过滤 / 粗组排名 / 成分股PK / 差异对照）+ 结构化 JSON（`data/screening/last_result.json`）。
 - 每个候选至少要能说明：代码、名称、市场、类型、规模/流动性、上市时长、与当前池子的关系。
 
 ## 审阅规则
@@ -47,12 +52,12 @@ docs/runbook/v2-quant/pool-change.md
 ## 最小验证
 
 ```bash
-python scripts/scan_etf_universe.py --debug
+python scripts/scan_etf_universe.py --json
 ```
 
 验证通过标准：
 
-- 脚本退出码为 0。
+- 脚本退出码为 0，且生成 `data/screening/last_result.json`。
 - 候选结果非空或明确说明无候选。
 - 不读取或修改 `data/quant/`。
 - 不修改 `config/quant_universe.yaml`。
